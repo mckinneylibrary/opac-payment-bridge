@@ -1,7 +1,7 @@
 // api/process-payment.js (Node.js Serverless Function)
 export default async function handler(req, res) {
-    // CORS headers to allow OPAC to talk to this function
-    res.setHeader('Access-Control-Allow-Origin', 'https://your-koha-opac-url.com'); // UPDATE THIS
+    // CORS headers
+    res.setHeader('Access-Control-Allow-Origin', 'https://mckinney.bywatersolutions.com'); // UPDATE THIS
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
@@ -31,13 +31,31 @@ export default async function handler(req, res) {
             return res.status(400).json({ success: false, error: usaepayResult.error });
         }
 
-        // 2. If payment clears, tell Koha to clear the fine via REST API
-        // Note: You must configure a Koha API user with permission to process payments
-        const kohaResponse = await fetch(`https://your-koha-staff-url.com/api/v1/patrons/${patron_id}/account/payments`, { // UPDATE THIS
+        // 2. Perform OAuth Handshake to get the temporary Koha Bearer Token
+        const kohaAuthResponse = await fetch('https://staff.mckinney.bywatersolutions.com/api/v1/oauth/token', { // UPDATE THIS
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                grant_type: 'client_credentials',
+                client_id: process.env.KOHA_CLIENT_ID,
+                client_secret: process.env.KOHA_CLIENT_SECRET
+            })
+        });
+
+        const kohaAuthData = await kohaAuthResponse.json();
+        const bearerToken = kohaAuthData.access_token;
+
+        if (!bearerToken) {
+            console.error("Failed to retrieve Koha access token.");
+            return res.status(500).json({ success: false, error: 'Library system authentication failed' });
+        }
+
+        // 3. Use the temporary Bearer Token to tell Koha to clear the fine
+        const kohaResponse = await fetch(`https://staff.mckinney.bywatersolutions.com/api/v1/patrons/${patron_id}/account/payments`, { // UPDATE THIS
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${process.env.KOHA_API_KEY}` 
+                'Authorization': `Bearer ${bearerToken}` 
             },
             body: JSON.stringify({
                 amount: amount,
@@ -47,12 +65,10 @@ export default async function handler(req, res) {
         });
 
         if (!kohaResponse.ok) {
-             // Edge case: Card charged, but Koha failed to update. 
-             // In production, log this so staff can manually clear the fine!
              console.error(`Koha update failed for patron ${patron_id}. Trans ID: ${usaepayResult.refnum}`);
         }
 
-        // 3. Return success to the OPAC
+        // 4. Return success to the OPAC
         return res.status(200).json({ 
             success: true, 
             transaction_id: usaepayResult.refnum 
